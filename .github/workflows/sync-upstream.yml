@@ -1,0 +1,81 @@
+name: Sync Upstream Repo & Releases
+
+on:
+  schedule:
+    - cron: "0 */12 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    env:
+      UPSTREAM_REPO: dreizehnutters/NmapView
+      CUSTOM_BRANCH: custom
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+    steps:
+      - name: Checkout fork
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Sync main branch and Git tags
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git remote add upstream "https://github.com/${UPSTREAM_REPO}.git"
+          git fetch upstream --tags
+
+          git checkout main
+          git merge --no-edit upstream/main
+          git push origin main
+          git push origin --tags
+
+      - name: Merge upstream updates into custom branch
+        run: |
+          if git show-ref --verify --quiet "refs/remotes/origin/${CUSTOM_BRANCH}"; then
+            git checkout -B "$CUSTOM_BRANCH" "origin/${CUSTOM_BRANCH}"
+            git merge --no-edit main
+            git push origin "$CUSTOM_BRANCH"
+          fi
+
+      - name: Mirror missing upstream releases
+        run: |
+          TMP_DIR=$(mktemp -d)
+          shopt -s nullglob
+
+          gh release list --repo "$UPSTREAM_REPO" --limit 1000 --json tagName,isDraft \
+            | jq -r 'reverse[] | select(.isDraft == false) | .tagName' \
+            | while IFS= read -r TAG; do
+                if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+                  echo "Skipping existing release: $TAG"
+                  continue
+                fi
+
+                echo "Mirroring release: $TAG"
+                REL_DIR="${TMP_DIR}/${TAG//\//_}"
+                mkdir -p "${REL_DIR}/assets"
+
+                META=$(gh release view "$TAG" --repo "$UPSTREAM_REPO" --json name,body,isPrerelease)
+                TITLE=$(printf '%s' "$META" | jq -r '.name // ""')
+                [[ -z "$TITLE" ]] && TITLE="$TAG"
+                printf '%s' "$META" | jq -r '.body // ""' > "${REL_DIR}/notes.md"
+
+                EXTRA_FLAGS=()
+                [[ $(printf '%s' "$META" | jq -r '.isPrerelease') == "true" ]] && EXTRA_FLAGS+=(--prerelease)
+
+                gh release download "$TAG" --repo "$UPSTREAM_REPO" --dir "${REL_DIR}/assets" 2>/dev/null || true
+
+                ASSETS=("${REL_DIR}/assets"/*)
+                gh release create "$TAG" "${ASSETS[@]}" \
+                  --repo "${{ github.repository }}" \
+                  --title "$TITLE" \
+                  --notes-file "${REL_DIR}/notes.md" \
+                  "${EXTRA_FLAGS[@]}"
+              done
+
+          rm -rf "$TMP_DIR"
