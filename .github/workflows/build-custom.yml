@@ -1,0 +1,63 @@
+name: Build Custom NmapView.xsl
+
+on:
+  push:
+    branches:
+      - custom
+    paths:
+      - 'xsl/**'
+      - 'tools/**'
+      - '.github/workflows/build-custom.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+    steps:
+      - name: Checkout custom branch
+        uses: actions/checkout@v4
+
+      - name: Set up Python and Node
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Build and validate NmapView.xsl
+        run: |
+          mkdir -p dist
+          python3 tools/build_xsl.py xsl/main.xsl dist/NmapView.xsl
+          bash tools/validate_repo_rules.sh
+          bash tools/validate_xsl_tooling.sh
+          node --test tools/test_nmapview.mjs
+
+      - name: Upload NmapView.xsl artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: NmapView-custom-xsl
+          path: dist/NmapView.xsl
+
+      - name: Update custom-latest pre-release
+        run: |
+          SHORT_SHA=$(git rev-parse --short HEAD)
+          NOTES="Automated build from \`custom\` branch at commit \`${SHORT_SHA}\`."
+
+          if gh release view custom-latest >/dev/null 2>&1; then
+            gh release upload custom-latest dist/NmapView.xsl --clobber
+            gh release edit custom-latest --notes "$NOTES" --target custom
+          else
+            gh release create custom-latest dist/NmapView.xsl \
+              --title "Custom Build (Latest)" \
+              --notes "$NOTES" \
+              --target custom \
+              --prerelease
+          fi
